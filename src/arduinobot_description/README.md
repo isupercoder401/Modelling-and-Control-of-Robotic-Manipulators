@@ -6,12 +6,16 @@ The robot model of **Arduinobot**, a robotic arm with a rotating base, two arm j
 
 ```
 arduinobot_description/
-├── urdf/arduinobot.urdf.xacro   # robot model (links, joints, limits, collision, inertia)
-├── meshes/*.STL                 # 3D parts used for visual and collision geometry
-├── launch/display.launch.py     # starts robot_state_publisher + joint sliders + RViz
-├── launch/gazebo.launch.py      # Gazebo simulation
-└── rviz/display.rviz            # saved RViz configuration
+├── urdf/arduinobot.urdf.xacro              # robot model (links, joints, limits, collision, inertia)
+├── urdf/arduinobot_ros2_control.xacro      # <ros2_control>: hardware plugin + joint interfaces
+├── urdf/arduinobot_gazebo.xacro            # <gazebo>: loads the Gazebo ros2_control plugin
+├── meshes/*.STL                            # 3D parts used for visual and collision geometry
+├── launch/display.launch.py                # starts robot_state_publisher + joint sliders + RViz
+├── launch/gazebo.launch.py                 # Gazebo simulation
+└── rviz/display.rviz                       # saved RViz configuration
 ```
+
+The main URDF includes the two other xacro files with `<xacro:include>`.
 
 The `CMakeLists.txt` installs all four folders to `share/arduinobot_description` so the launch file can find them with `get_package_share_directory()`.
 
@@ -82,10 +86,10 @@ To see the collision shapes in RViz, open **RobotModel** and tick **Collision En
 | `joint_3` | revolute | `forward_drive_arm` → `horizontal_arm` | x | −π/2 … π/2 (elbow) |
 | `horizontal_arm_to_claw_support` | fixed | `horizontal_arm` → `claw_support` | – | – |
 | `joint_4` | revolute | `claw_support` → `gripper_right` | z | −π/2 … 0 (gripper) |
-| `joint_5` | revolute (**mimic**) | `claw_support` → `gripper_left` | z | 0 … π/2, follows `joint_4 × −1` |
+| `joint_5` | revolute | `claw_support` → `gripper_left` | z | 0 … π/2 (gripper, mirror of `joint_4`) |
 | `rgb_camera_joint` | fixed | `base_link` → `rgb_camera` | – | – |
 
-Because of `<mimic>`, the two gripper fingers open and close together: you move `joint_4` and `joint_5` mirrors it.
+The two fingers are meant to move as mirror images (`joint_5 = −joint_4`). `joint_5` used to be a `<mimic>` of `joint_4`, but on ROS 2 Jazzy with Gazebo Harmonic that left the gripper stuck in simulation. Both fingers are now **commanded separately** by the gripper controller. See the [troubleshooting guide](../../docs/troubleshooting-gazebo-ros2-control.md#13-the-arm-moves-but-the-gripper-is-stuck). In RViz, this means `joint_5` has its own slider.
 
 ### Link tree
 
@@ -97,14 +101,14 @@ world
     │       └── horizontal_arm     (joint_3)
     │           └── claw_support   (fixed)
     │               ├── gripper_right  (joint_4)
-    │               └── gripper_left   (joint_5, mimic)
+    │               └── gripper_left   (joint_5)
     └── rgb_camera                 (fixed)
 ```
 
 Check the model from the terminal:
 
 ```bash
-xacro src/arduinobot_description/urdf/arduinobot.urdf.xacro > /tmp/arduinobot.urdf
+xacro src/arduinobot_description/urdf/arduinobot.urdf.xacro is_ignition:=False > /tmp/arduinobot.urdf
 check_urdf /tmp/arduinobot.urdf          # from the liburdfdom-tools package
 ```
 
@@ -140,9 +144,11 @@ ros2 run tf2_tools view_frames      # saves frames.pdf with the TF tree
 
 ## Gazebo simulation
 
-[`gazebo.launch.py`](launch/gazebo.launch.py) will run the robot in **Gazebo Harmonic**, the simulator used with ROS 2 Jazzy. It talks to ROS through the `ros_gz` packages.
+[`gazebo.launch.py`](launch/gazebo.launch.py) runs the robot in **Gazebo Harmonic**, the simulator used with ROS 2 Jazzy. It talks to ROS through the `ros_gz` packages.
 
-> **Status:** working. Gazebo starts, and the robot spawns in an empty world. The joints aren't controlled yet, so the arm falls under gravity.
+> **Status:** working. The robot spawns, ros2_control starts inside Gazebo, and once the controllers are spawned with [`arduinobot_controller`](../arduinobot_controller/README.md), the arm and gripper can be commanded from ROS.
+>
+> Problems I ran into on the way, and their fixes: **[troubleshooting guide](../../docs/troubleshooting-gazebo-ros2-control.md)**.
 
 ### What each part does
 
@@ -151,7 +157,8 @@ ros2 run tf2_tools view_frames      # saves frames.pdf with the TF tree
 | `model` argument | – | Path to the Xacro file (the same default as `display.launch.py`) |
 | `SetEnvironmentVariable` | – | Adds the parent of the package's `share/` folder to Gazebo's resource path, so `package://arduinobot_description/meshes/...` can be found |
 | `robot_state_publisher` | `robot_state_publisher` | Publishes `/robot_description` and TF. `use_sim_time: True` makes it follow Gazebo's clock |
-| `gazebo` (included launch) | `ros_gz_sim` → `gz_sim.launch.py` | Starts Gazebo with `gz_args: -v 4 -r empty.sdf` (verbose logs, start running, empty world) |
+| `is_ignition` / `physics_engine` | – | Chosen from `ROS_DISTRO`, so the same files work on Humble (Ignition) and Jazzy (Gazebo Harmonic). See below |
+| `gazebo` (included launch) | `ros_gz_sim` → `gz_sim.launch.py` | Starts Gazebo with `gz_args: -v 4 -r empty.sdf` (verbose logs, start running, empty world), plus the physics engine option on Jazzy |
 | `gz_spwan_entity` | `ros_gz_sim` → `create` | Spawns the robot in Gazebo from the `robot_description` topic, with the name `arduinobot` |
 | `gz_ros2_bridge` | `ros_gz_bridge` → `parameter_bridge` | Bridges Gazebo's `/clock` to ROS (`rosgraph_msgs/msg/Clock`) so ROS nodes can use simulation time |
 
@@ -171,18 +178,62 @@ robot_state_publisher ───────────────▶ create (s
 | `Path(dir).parent.resolve()` | The folder one level up (`.../share`), as an absolute path |
 | `[path, "/file.launch.py"]` (a list) | Joined together by the launch system when the launch starts. A list can also contain values like `LaunchConfiguration` |
 
-### Fixes made to get it running
+### Humble vs Jazzy: `is_ignition` and the physics engine
 
-- [x] Return the actions: `LaunchDescription([model_Arg, gazebo_resource_path, robot_state_publisher, gazebo, gz_spwan_entity, gz_ros2_bridge])`
-- [x] Fix the included file path: `os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')`
-- [x] Rename the environment variable to `GZ_SIM_RESOURCE_PATH`, which is what Gazebo Harmonic reads
-- [x] Fix the spawn arguments to `["-topic", "robot_description", "-name", "arduinobot"]` (no trailing space after `-topic`, and `-name` needs its dash)
+The course this repo follows was recorded on **ROS 2 Humble with Ignition Gazebo**; this repo runs on **Jazzy with Gazebo Harmonic**. The two use different plugin names, so the launch file works out which one it's on:
 
-Run it with:
+```python
+ros_distro = os.environ.get('ROS_DISTRO')
+is_ignition = "True" if ros_distro == "humble" else "False"   # must be a string, not a bool
+physics_engine = "" if ros_distro == "humble" else "--physics-engine gz-physics-bullet-featherstone-plugin"
+```
+
+`is_ignition` is passed to xacro (`is_ignition:=False`), where `xacro:if` and `xacro:unless` pick the matching plugins:
+
+| | `is_ignition = True` (Humble) | `is_ignition = False` (Jazzy) |
+|---|---|---|
+| Gazebo plugin ([`arduinobot_gazebo.xacro`](urdf/arduinobot_gazebo.xacro)) | `ign_ros2_control::IgnitionROS2ControlPlugin` | `gz_ros2_control::GazeboSimROS2ControlPlugin` |
+| Hardware plugin ([`arduinobot_ros2_control.xacro`](urdf/arduinobot_ros2_control.xacro)) | `ign_ros2_control/IgnitionSystem` | `gz_ros2_control/GazeboSimSystem` |
+
+The physics engine option switches Gazebo from its default (DART) to **Bullet-Featherstone**. That was originally added because DART doesn't support mimic joints. Now that the gripper no longer uses a mimic, either engine works.
+
+### ros2_control in Gazebo
+
+```
+gazebo.launch.py                                  controller.launch.py
+──────────────────                                ────────────────────
+Gazebo ─ loads ─▶ gz_ros2_control plugin          spawner ×3 ─────────┐
+                   ├─ reads arduinobot_controllers.yaml               │
+                   └─ runs /controller_manager ◀── load + activate ───┘
+                          ├─ joint_state_broadcaster → /joint_states
+                          ├─ arm_controller        ← /arm_controller/joint_trajectory
+                          └─ gripper_controller    ← /gripper_controller/commands
+```
+
+- [`arduinobot_gazebo.xacro`](urdf/arduinobot_gazebo.xacro) tells Gazebo to load the ros2_control plugin, and gives it the controller YAML from `arduinobot_controller`.
+- [`arduinobot_ros2_control.xacro`](urdf/arduinobot_ros2_control.xacro) lists the joints ros2_control may use:
+
+| Joint | Command interface | Limits (rad) | State interface |
+|---|---|---|---|
+| `joint_1`, `joint_2`, `joint_3` | position | −π/2 … π/2 | position |
+| `joint_4` | position | −π/2 … 0 | position |
+| `joint_5` | position | 0 … π/2 | position |
+
+The limits are written as `<param name="min">${-PI/2}</param>`, with the value **between** the tags, because ros2_control ignores a `value="..."` attribute.
+
+### Run it
 
 ```bash
+# Terminal 1
 ros2 launch arduinobot_description gazebo.launch.py
+
+# Terminal 2, once the robot appears
+ros2 launch arduinobot_controller controller.launch.py
 ```
+
+How to move the arm and gripper: see [`arduinobot_controller`](../arduinobot_controller/README.md#usage).
+
+> Stop Gazebo with **Ctrl+C** in its terminal. Closing only the window can leave a `gz sim server` running in the background, which causes confusing errors next time. Check with `pgrep -af "gz sim"`, and clean up with `pkill -f "gz sim"`.
 
 ## Dependencies
 
@@ -198,3 +249,7 @@ Declared as `<exec_depend>` in [`package.xml`](package.xml):
 | `ros2launch` | `ros2 launch` |
 | `ros_gz_sim` | Starting Gazebo and spawning the robot |
 | `ros_gz_bridge` | Bridging topics between Gazebo and ROS |
+| `gz_ros2_control` (Iron and newer) | ros2_control plugin for Gazebo Harmonic |
+| `ign_ros2_control` (Humble only) | ros2_control plugin for Ignition Gazebo |
+
+The last two use `condition="$ROS_DISTRO ..."` in `package.xml`, so `rosdep` installs only the one that matches your distro.
