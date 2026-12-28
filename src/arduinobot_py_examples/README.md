@@ -1,6 +1,6 @@
 # arduinobot_py_examples
 
-Simple ROS 2 nodes written in Python (`rclpy`). They cover the core ideas: **nodes**, **topics**, **timers** and **parameters**.
+Simple ROS 2 nodes written in Python (`rclpy`). They cover the core ideas: **nodes**, **topics**, **timers**, **parameters** and **services**.
 
 ## Contents
 
@@ -9,6 +9,7 @@ Simple ROS 2 nodes written in Python (`rclpy`). They cover the core ideas: **nod
 | `simple_publisher` | [`simple_publisher.py`](arduinobot_py_examples/simple_publisher.py) | Publishing on a topic with a timer |
 | `simple_subscriber` | [`simple_subscriber.py`](arduinobot_py_examples/simple_subscriber.py) | Subscribing to a topic with a callback |
 | `simple_parameter` | [`simple_parameters.py`](arduinobot_py_examples/simple_parameters.py) | Declaring parameters and checking changes made at runtime |
+| `simple_service_server` | [`simple_service_server.py`](arduinobot_py_examples/simple_service_server.py) | Offering a service that uses a custom interface |
 
 The executable names come from `entry_points` in [`setup.py`](setup.py).
 
@@ -103,11 +104,54 @@ ros2 param set  /simple_parameter simple_string_param "ROS"  # accepted
 ros2 param set  /simple_parameter simple_int_param "oops"    # rejected: wrong type
 ```
 
+## 4. Simple service server
+
+**Node name:** `simple_service_server`
+**Service:** `/add_two_ints` (`arduinobot_msgs/srv/AddTwoints`)
+
+A **service** is a request/response exchange. A topic streams data to anyone who listens. A service is different: a client sends a request, and the server sends one reply back.
+
+The service type is defined in the [`arduinobot_msgs`](../arduinobot_msgs/README.md) interface package:
+
+```
+int64 a
+int64 b
+---
+int64 sum
+```
+
+How it works:
+1. `create_service(AddTwoints, "add_two_ints", self.serviceCallback)` advertises the service.
+2. For each request, ROS calls `serviceCallback(request, response)`.
+3. The callback fills in `response.sum = request.a + request.b` and returns `response`, which is sent back to the client.
+
+```bash
+ros2 run arduinobot_py_examples simple_service_server
+```
+
+Call it from another terminal:
+
+```bash
+ros2 service list                        # /add_two_ints should be listed
+ros2 service type /add_two_ints          # arduinobot_msgs/srv/AddTwoints
+ros2 service call /add_two_ints arduinobot_msgs/srv/AddTwoints "{a: 13, b: 12}"
+# response: arduinobot_msgs.srv.AddTwoints_Response(sum=25)
+```
+
+> The request must be written as YAML: `"{a: 13, b: 12}"`, with a space after each colon and the whole thing in quotes. Writing `a=13` or leaving out the braces gives a parse error.
+
+```
+client ──request {a, b}──▶ /add_two_ints (simple_service_server)
+       ◀──response {sum}──
+```
+
 ---
 
 ## Dependencies
 
-`rclpy`, `std_msgs`, `rcl_interfaces` (see [`package.xml`](package.xml)).
+`rclpy`, `std_msgs`, `rcl_interfaces`, `arduinobot_msgs` (see [`package.xml`](package.xml)).
+
+`arduinobot_msgs` must be built before this package. A plain `colcon build` handles the order automatically.
 
 ## Tests
 
