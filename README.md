@@ -38,6 +38,17 @@ arduinobot_ws/
 
 > **Following a ROS 2 Humble course on Jazzy?** The [troubleshooting guide](docs/troubleshooting-gazebo-ros2-control.md) lists every problem I hit getting Gazebo and ros2_control working on Jazzy, with the cause and the fix for each.
 
+## Robot TF tree
+
+This is the transform (TF) tree of Arduinobot, made with `ros2 run tf2_tools view_frames` while the robot was running. Each oval is a **frame** (a coordinate system attached to a link). Each arrow is the **transform** from a parent frame to its child, published by `robot_state_publisher`.
+
+![Arduinobot TF tree](docs/images/tf_frames.png)
+
+- `world → base_link`, `base_link → rgb_camera` and `horizontal_arm → claw_support` are **fixed** joints. They're published once as static transforms, which is why their rate shows as 10000 and their buffer length as 0.
+- All the other transforms come from **moving** joints (`joint_1` to `joint_5`). They're republished at about 10 Hz from `/joint_states`.
+
+Full-resolution version: [tf_frames.pdf](docs/images/tf_frames.pdf)
+
 ## Getting started
 
 ### 1. Prerequisites
